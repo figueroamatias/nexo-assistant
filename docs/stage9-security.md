@@ -1,0 +1,37 @@
+# Etapa 9 · T-027 — Matriz de controles de seguridad
+
+Fecha: 2026-11-22. Cada control remite al código donde vive y al test que lo prueba. Lo «verificado en producción» se hizo en solo lectura con `.private/etapa9/audit-*.mjs`, que muestran solo alcances y permisos, nunca tokens.
+
+| # | Control | Dónde | Test que lo prueba | Estado |
+|---|---|---|---|---|
+| 1 | Firma HMAC del webhook de Meta: inválida o ausente → 401, nada encolado | `src/routes/app.ts`, `src/providers/meta.ts` (`validSignature`) | `whatsapp.test.ts` «rejects invalid signatures…»; `base.test.ts` «rejects invalid signatures and malformed deliveries» | ✅ |
+| 2 | Mensaje duplicado procesado una sola vez | `repositories/events.ts` (dedupe por id de Meta) | `whatsapp.test.ts` «receives signed text once…», «transcribes audio only once across duplicated ingress…» | ✅ |
+| 3 | Remitente fuera de `WHATSAPP_ALLOWED_USER`, otra cuenta u otro número → descartado sin respuesta | `tasks/worker.ts` | `whatsapp.test.ts` «…ignores foreign users, account and phone»; `security-boundaries.test.ts` «ignores claimed owner IDs…» | ✅ |
+| 4 | Wake: sin secreto o con secreto incorrecto → 401; comparación en tiempo constante | `automations/routes.ts` (sha256 + `timingSafeEqual`) | `stage8-automations.test.ts` «wake endpoint requires the shared secret»; `security-stage9.test.ts` «compares the wake secret in constant time» | ✅ |
+| 5 | OAuth: state de un uso, PKCE, ticket atado a dueño y navegador, alcances mínimos, sin token en la respuesta | `calendar/oauth.ts`, `gmail/oauth.ts` | `stage5-calendar.test.ts` «binds OAuth consent… PKCE, minimal scope, one-use state», «rejects expired ticket/state…», «expires callback state and rejects replay»; `stage6-gmail.test.ts` (replay del state rechazado, «separates OAuth scopes…») | ✅ |
+| 6 | Permisos mínimos de Gmail: personal con lectura y envío, UCC solo lectura | `gmail/oauth.ts` | `stage6-gmail.test.ts` «rejects any write scope on the university account». **Producción (tokeninfo de Google):** personal `gmail.readonly gmail.send`; UCC `gmail.readonly` | ✅ |
+| 7 | Permisos mínimos de Calendar | `calendar/oauth.ts` | `stage5-calendar.test.ts` (alcance mínimo). **Producción:** `calendar.events.owned`, más `openid`/`email` para atar la cuenta | ✅ |
+| 8 | Token de GitHub de notas: de grano fino, un repositorio privado | `notes/service.ts` (rechaza repos públicos o de código) | `stage7-notes.test.ts` «connects only private non-code repositories…». **Producción:** grano fino, vence el 2027-06-19; único privado visible el repo del vault; `nexo-bot` → 404 (los públicos del usuario son visibles para cualquier token) | ✅ (el alcance «Contents» exacto no tiene API de lectura: se confirma a ojo al rotarlo en T-040) |
+| 9 | Rol de Render sin superusuario ni BYPASSRLS; roles de la app sin login | migraciones de roles | `security-stage9.test.ts` (roles); `test:postgres` «migrations… NOSUPERUSER/NOBYPASSRLS»; auditoría T-025 (`nexo_render_runtime`: login, no super, no bypass) | ✅ |
+| 10 | Funciones SECURITY DEFINER propiedad de roles restringidos | migraciones | `test:postgres`: inventario de las 13 funciones (antes 4, desactualizado), dueñas `nexo_router`/`nexo_meter`, sin super, bypass ni login | ✅ (actualizado en T-027) |
+| 11 | Tokens cifrados en reposo con AES-256-GCM, una clave por servicio y atados al dueño (y a la cuenta en Gmail) | `calendar/oauth.ts` (`TokenCipher`), Gmail/notas con AAD propio | `stage5-calendar.test.ts` «encrypts tokens with owner binding…»; `stage7-notes.test.ts` «stores the token encrypted per owner»; `security-stage9.test.ts` (sin texto en claro, nonce aleatorio, otra clave u otro dueño no descifran, clave ≠ 32 bytes rechazada) | ✅ |
+| 12 | Cupos y límites: tokens de Gemini, envíos por usuario y global, mensajes de Meta, audios | `services/usage.ts`, `services/meta-budget.ts`, migraciones de presupuestos | `usage.test.ts`; `whatsapp.test.ts` «reserves budget atomically…»; `stage8-automations.test.ts` (límite de Meta); `transport-regressions.test.ts` (Gemini 429) | ✅ |
+| 13 | Validación de entradas: tamaño de audio, largo del texto, campos de borradores, destinatarios, rutas de notas | `providers/meta.ts`, `assistant/conversation.ts`, `notes/service.ts` | `whatsapp.test.ts` «rejects… oversized streaming downloads»; `security-stage9.test.ts` (texto > 4.000 caracteres rechazado antes del modelo); `stage6-gmail.test.ts` «rejects an unsafe recipient»; `stage7-notes.test.ts` «rejects traversal…»; `calendar-extra-fields.test.ts` (campos de borrador) | ✅ |
+| 14 | Aislamiento por dueño con RLS (40 tablas; forzado en 32) | migraciones | `isolation.test.ts`; `test:postgres`, `test:calendar:postgres`, `test:gmail:postgres`, `test:stage8:postgres` en PostgreSQL 18 real | ✅ |
+| 15 | Las 8 tablas administrativas con RLS no forzado (`users`, `invitations`, `audit_events`, `channel_connections`, `ownership_backfills`, `send_budgets`, `usage_budgets`, `usage_reservations`) no se pueden escribir desde la app | grants de las migraciones | `security-stage9.test.ts`: `nexo_runtime` sin INSERT, UPDATE ni DELETE en las 8 (y el DELETE falla por permiso); sin lectura de invitaciones, auditoría, manifiestos ni presupuestos de envío | ✅ (no forzado es intencional: solo exime al dueño de la tabla, que no es un rol de la app) |
+| 16 | HTTPS estricto (HSTS) en producción | `routes/app.ts` (cabecera en `NODE_ENV=production`) | `security-stage9.test.ts` «sends HSTS in production and not in development» | ✅ en código; **se aplica con el deploy de T-035** |
+| 17 | Health check de Render en `/health` | configuración de Render | — (cambio de configuración, no de código) | ⏸ propuesta, se aplica con tu OK |
+| 18 | Webhook de Meta suscripto solo a lo necesario | configuración de la app en Meta | — | ⏸ propuesta: dejar solo `messages` (hoy 10 campos), con tu OK |
+| 19 | Permisos del token de Meta | Meta Business | — | ⏸ en la rotación (T-040): el token nuevo con `whatsapp_business_messaging` y `whatsapp_business_management` solamente |
+| 20 | Logs sin datos personales | `transport-regressions.test.ts` «logs categorized ingress decisions… without message content, phones or credentials» | parcial; se completa en T-031 | ⏳ T-031 |
+| 21 | Sin secretos en el repo, el historial ni la memoria | `scripts/scan-secrets.ts` | `scan-secrets.test.ts` (21); barrido de T-026: 0 hallazgos | ✅ |
+
+## Resultado de las pruebas (2026-11-22)
+
+- `npm run check`: typecheck, lint, tests y build en verde.
+- PostgreSQL 18 real: `test:postgres`, `test:calendar:postgres`, `test:gmail:postgres` y `test:stage8:postgres` dan PASS. `test:postgres` fallaba por el inventario desactualizado de funciones SECURITY DEFINER: no era una regresión de seguridad y se actualizó, agregando además la verificación de que sus dueños son roles restringidos.
+
+## Cambios propuestos que esperan autorización
+
+1. **Meta:** dejar el webhook solo en `messages`, quitando `account_alerts`, `account_review_update`, `account_update`, `calls`, `message_template_quality_update`, `message_template_status_update`, `phone_number_name_update`, `phone_number_quality_update` y `security`. Nexo no procesa ninguno de esos campos y hoy los descarta. Se aplica con la API de Graph (`POST /{app-id}/subscriptions`, `fields=messages`) y se verifica leyendo la suscripción y mandando un mensaje.
+2. **Render:** `healthCheckPath=/health`. Es un cambio de configuración: Render reinicia la instancia si `/health` falla. Se aplica junto con el deploy de T-035, que lleva la cabecera HSTS.

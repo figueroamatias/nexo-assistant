@@ -1,0 +1,23 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+coverage/
+.supabase/
+supabase/.temp/
+.private/
+.worktrees/
+# Google OAuth downloads must never enter Git.
+client_secret*.json
+
+# Backups and dumps (T-028): never committed, even encrypted
+*.dump
+*.backup
+*.sql.gz
+*.7z
+*.age
+backups/
+
+.vercel
+.worktrees/

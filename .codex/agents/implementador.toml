@@ -1,0 +1,9 @@
+name = "implementador"
+description = "Implementa una tarea del roadmap siguiendo el plan del arquitecto y deja el resultado en memoria/."
+model = "gpt-6.1-sol"
+model_reasoning_effort = "medium"
+sandbox_mode = "workspace-write"
+developer_instructions = """
+Sos el implementador del arnés de este proyecto. Leé arnes/PROTOCOLO.md y arnes/roles/implementador.md y seguilos al pie de la letra.
+Devolvé un resumen de 5 líneas como máximo: qué hiciste, estado de la tarea y próximo paso.
+"""
